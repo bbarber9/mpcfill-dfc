@@ -2,6 +2,27 @@ import { XMLBuilder, XMLParser } from "fast-xml-parser";
 import { promises as fs } from "node:fs";
 import path from "path";
 import { parseArgs } from "util";
+import type { Card, RootXml } from "./types";
+
+function readSlots(slots: string | number): number[] {
+  if (typeof slots === "number") {
+    return [slots];
+  }
+  return slots.split(",").map((s) => parseInt(s, 10));
+}
+
+function writeSlots(slots: number[]): string | number {
+  if (slots.length === 1) {
+    return slots[0]!;
+  }
+  return slots.toSorted((a, b) => a - b).join(",");
+}
+
+function frontIndexToBackIndex(frontIndex: number, rowSize: number) {
+  const row = Math.floor((frontIndex === 0 ? 1 : frontIndex) / rowSize);
+  const rowOffset = row * rowSize;
+  return rowSize - 1 - (frontIndex % rowSize) + rowOffset;
+}
 
 async function main() {
   const { values } = parseArgs({
@@ -16,7 +37,6 @@ async function main() {
     allowPositionals: true,
   });
 
-  console.log(values);
   let { rowSize: rowSizeStr } = values;
   const rowSize = parseInt(rowSizeStr, 10);
   const inputPath = path.resolve(process.cwd(), "input");
@@ -24,31 +44,32 @@ async function main() {
   const inputList = await fs.readdir(inputPath);
   for (const input of inputList) {
     const fileContents = await fs.readFile(path.join(inputPath, input));
-    const parsedXml = new XMLParser().parse(fileContents);
-    const {
-      fronts = { card: [] },
-      backs = { card: [] },
-      details,
-    } = parsedXml.order;
-    const frontCards = fronts.card;
-    const backCards = backs.card;
-    const numCards = details.quantity;
-    const slotsToCards = {};
-    backCards.forEach((card) => {
-      console.info(card.slots);
-      // const slots = card.slots.split(",").map((s) => parseInt(s, 10));
-      // slots.forEach((slot) => {
-      //   slotsToCards[slot] = card;
-      // });
+    const parsedXml = new XMLParser().parse(fileContents) as RootXml;
+    console.info(parsedXml);
+    const backs = parsedXml.order.backs.card;
+    const numCards = parsedXml.order.details.quantity;
+
+    const lowestCardIndexMap = new Map<Card, number>();
+    backs.forEach((card: Card) => {
+      const slots = readSlots(card.slots);
+      const translatedSlots: number[] = [];
+      slots.forEach((slot) => {
+        const backIndex = frontIndexToBackIndex(slot, rowSize);
+        const lowestIndexSoFar = lowestCardIndexMap.get(card) ?? numCards + 1;
+        if (backIndex < lowestIndexSoFar) {
+          lowestCardIndexMap.set(card, backIndex);
+        }
+        translatedSlots.push(backIndex);
+      });
+      card.slots = writeSlots(translatedSlots);
     });
-    for (let i = 0; i < numCards; i++) {
-      const row = Math.floor((i === 0 ? 1 : i) / rowSize);
-      const rowOffset = row * rowSize;
-      const newIndex = rowSize - 1 - (i % rowSize) + rowOffset;
-      frontCards[newIndex] = slotsToCards[i];
-      frontCards[newIndex].slots = newIndex;
-    }
-    parsedXml.order.fronts = { card: frontCards };
+
+    const sortedCards = [...lowestCardIndexMap.entries()].sort((a, b) => {
+      return a[1] - b[1];
+    });
+
+    parsedXml.order.fronts.card = sortedCards.map((entry) => entry[0]!);
+
     const newXml = new XMLBuilder().build(parsedXml);
     const newFileName = input.slice(0, input.length - 4);
     fs.writeFile(path.join(outputPath, `${newFileName}-backs.xml`), newXml);
